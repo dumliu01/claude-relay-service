@@ -1236,6 +1236,87 @@
                     </button>
                   </div>
                 </div>
+
+                <div
+                  class="rounded-lg border border-gray-200 bg-gray-50/80 p-4 dark:border-gray-700 dark:bg-gray-900/30"
+                >
+                  <div class="flex items-start justify-between gap-4">
+                    <div class="flex-1">
+                      <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                        <i class="fas fa-comments mr-2 text-gray-400"></i>
+                        完整提示词与模型回复记录
+                      </label>
+                      <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                        开启后，新请求将记录完整原始提示词与模型回复文本（AES
+                        加密存储），可在「请求明细」详情中查看。仅对 Claude 系账户（官方 / Console /
+                        CCR）生效。
+                      </p>
+                      <p
+                        v-if="claudeConfig.requestDetailFullContentEnabled"
+                        class="mt-2 text-xs text-amber-600 dark:text-amber-400"
+                      >
+                        <i class="fas fa-exclamation-triangle mr-1"></i>
+                        记录完整内容会显著增加 Redis 存储压力，并涉及对话隐私，请谨慎开启
+                      </p>
+                    </div>
+
+                    <button
+                      :aria-checked="claudeConfig.requestDetailFullContentEnabled"
+                      class="relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-4 focus:ring-cyan-300 disabled:cursor-not-allowed disabled:opacity-60 dark:focus:ring-cyan-800"
+                      :class="
+                        claudeConfig.requestDetailFullContentEnabled
+                          ? 'bg-cyan-500'
+                          : 'bg-gray-200 dark:bg-gray-700'
+                      "
+                      :disabled="requestDetailFullContentSaving"
+                      role="switch"
+                      type="button"
+                      @click="handleRequestDetailFullContentToggle"
+                    >
+                      <span class="sr-only">切换完整内容记录</span>
+                      <span
+                        class="absolute left-[2px] top-[2px] h-5 w-5 rounded-full border bg-white transition-transform"
+                        :class="
+                          claudeConfig.requestDetailFullContentEnabled
+                            ? 'translate-x-full border-white'
+                            : 'border-gray-300'
+                        "
+                      ></span>
+                    </button>
+                  </div>
+
+                  <div
+                    v-if="claudeConfig.requestDetailFullContentEnabled"
+                    class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2"
+                  >
+                    <div>
+                      <label class="block text-xs font-medium text-gray-600 dark:text-gray-400">
+                        完整内容保留时长（小时，0 = 沿用请求明细保留时长）
+                      </label>
+                      <input
+                        v-model.number="claudeConfig.requestDetailFullContentRetentionHours"
+                        class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                        max="720"
+                        min="0"
+                        type="number"
+                        @change="saveClaudeConfig()"
+                      />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-medium text-gray-600 dark:text-gray-400">
+                        单条内容字节上限（0 = 不限，超出截断）
+                      </label>
+                      <input
+                        v-model.number="claudeConfig.requestDetailFullContentMaxBytes"
+                        class="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                        max="52428800"
+                        min="0"
+                        type="number"
+                        @change="saveClaudeConfig()"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div class="mt-4 rounded-lg bg-cyan-50 p-4 dark:bg-cyan-900/20">
@@ -2096,6 +2177,9 @@ const claudeConfig = ref({
   requestDetailCaptureEnabled: false,
   requestDetailRetentionHours: 6,
   requestDetailBodyPreviewEnabled: false,
+  requestDetailFullContentEnabled: false,
+  requestDetailFullContentRetentionHours: 6,
+  requestDetailFullContentMaxBytes: 0,
   updatedAt: null,
   updatedBy: null
 })
@@ -2109,6 +2193,7 @@ const requestDetailRetentionInput = reactive({
   hours: REQUEST_DETAIL_RETENTION_DEFAULT_HOURS
 })
 const requestDetailBodyPreviewSaving = ref(false)
+const requestDetailFullContentSaving = ref(false)
 
 const normalizeRetentionPart = (value) => {
   const parsed = Number.parseInt(value, 10)
@@ -2195,6 +2280,23 @@ const handleRequestDetailBodyPreviewToggle = async () => {
     console.error(error)
   } finally {
     requestDetailBodyPreviewSaving.value = false
+  }
+}
+
+const handleRequestDetailFullContentToggle = async () => {
+  if (requestDetailFullContentSaving.value) return
+
+  const nextValue = !claudeConfig.value.requestDetailFullContentEnabled
+
+  requestDetailFullContentSaving.value = true
+  try {
+    await saveClaudeConfig({ requestDetailFullContentEnabled: nextValue })
+  } catch (error) {
+    if (error?.name === 'AbortError') return
+    showToast('更新完整内容记录配置失败', 'error')
+    console.error(error)
+  } finally {
+    requestDetailFullContentSaving.value = false
   }
 }
 
@@ -2498,6 +2600,11 @@ const loadClaudeConfig = async () => {
         requestDetailRetentionHours:
           response.config?.requestDetailRetentionHours ?? REQUEST_DETAIL_RETENTION_DEFAULT_HOURS,
         requestDetailBodyPreviewEnabled: response.config?.requestDetailBodyPreviewEnabled ?? false,
+        requestDetailFullContentEnabled: response.config?.requestDetailFullContentEnabled ?? false,
+        requestDetailFullContentRetentionHours:
+          response.config?.requestDetailFullContentRetentionHours ??
+          REQUEST_DETAIL_RETENTION_DEFAULT_HOURS,
+        requestDetailFullContentMaxBytes: response.config?.requestDetailFullContentMaxBytes ?? 0,
         updatedAt: response.config?.updatedAt || null,
         updatedBy: response.config?.updatedBy || null
       }
@@ -2526,6 +2633,13 @@ const saveClaudeConfig = async (options = {}) => {
       ? options.requestDetailBodyPreviewEnabled === true
       : claudeConfig.value.requestDetailBodyPreviewEnabled
 
+    const requestDetailFullContentEnabled = Object.prototype.hasOwnProperty.call(
+      options,
+      'requestDetailFullContentEnabled'
+    )
+      ? options.requestDetailFullContentEnabled === true
+      : claudeConfig.value.requestDetailFullContentEnabled
+
     const payload = {
       claudeCodeOnlyEnabled: claudeConfig.value.claudeCodeOnlyEnabled,
       globalSessionBindingEnabled: claudeConfig.value.globalSessionBindingEnabled,
@@ -2541,7 +2655,11 @@ const saveClaudeConfig = async (options = {}) => {
       concurrentRequestQueueTimeoutMs: claudeConfig.value.concurrentRequestQueueTimeoutMs,
       requestDetailCaptureEnabled: claudeConfig.value.requestDetailCaptureEnabled,
       requestDetailRetentionHours: claudeConfig.value.requestDetailRetentionHours,
-      requestDetailBodyPreviewEnabled
+      requestDetailBodyPreviewEnabled,
+      requestDetailFullContentEnabled,
+      requestDetailFullContentRetentionHours:
+        claudeConfig.value.requestDetailFullContentRetentionHours,
+      requestDetailFullContentMaxBytes: claudeConfig.value.requestDetailFullContentMaxBytes
     }
 
     if (options.purgeRequestDetailBodySnapshots === true) {
@@ -2560,6 +2678,15 @@ const saveClaudeConfig = async (options = {}) => {
         requestDetailBodyPreviewEnabled:
           response.config?.requestDetailBodyPreviewEnabled ??
           claudeConfig.value.requestDetailBodyPreviewEnabled,
+        requestDetailFullContentEnabled:
+          response.config?.requestDetailFullContentEnabled ??
+          claudeConfig.value.requestDetailFullContentEnabled,
+        requestDetailFullContentRetentionHours:
+          response.config?.requestDetailFullContentRetentionHours ??
+          claudeConfig.value.requestDetailFullContentRetentionHours,
+        requestDetailFullContentMaxBytes:
+          response.config?.requestDetailFullContentMaxBytes ??
+          claudeConfig.value.requestDetailFullContentMaxBytes,
         updatedAt: response.config?.updatedAt || new Date().toISOString(),
         updatedBy: response.config?.updatedBy || null
       }

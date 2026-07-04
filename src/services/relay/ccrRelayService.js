@@ -761,6 +761,8 @@ class CcrRelayService {
           // 处理流数据和使用统计收集
           let rawBuffer = ''
           const collectedUsage = {}
+          let responseTextBuffer = '' // 累积模型响应文本（供请求明细完整内容记录）
+          const MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024 // 响应文本累积硬上限，防止内存失控
 
           response.data.on('data', (chunk) => {
             if (aborted || responseStream.destroyed) {
@@ -781,6 +783,28 @@ class CcrRelayService {
                   const usageData = this._parseSSELineForUsage(line)
                   if (usageData) {
                     Object.assign(collectedUsage, usageData)
+                  }
+
+                  // 累积模型可见响应文本（content_block_delta 的 text_delta）
+                  if (
+                    line.startsWith('data:') &&
+                    responseTextBuffer.length < MAX_RESPONSE_TEXT_CHARS
+                  ) {
+                    const jsonStr = line.slice(5).trimStart()
+                    if (jsonStr && jsonStr !== '[DONE]') {
+                      try {
+                        const parsed = JSON.parse(jsonStr)
+                        if (
+                          parsed.type === 'content_block_delta' &&
+                          parsed.delta &&
+                          typeof parsed.delta.text === 'string'
+                        ) {
+                          responseTextBuffer += parsed.delta.text
+                        }
+                      } catch (_e) {
+                        // 忽略非 JSON 行
+                      }
+                    }
                   }
 
                   // 应用流转换器（如果提供）
@@ -816,7 +840,12 @@ class CcrRelayService {
               try {
                 logger.debug(`📊 Collected usage data: ${JSON.stringify(collectedUsage)}`)
                 // 在 usage 回调中包含模型信息
-                usageCallback({ ...collectedUsage, accountId, model: body.model })
+                usageCallback({
+                  ...collectedUsage,
+                  accountId,
+                  model: body.model,
+                  responseText: responseTextBuffer || undefined
+                })
               } catch (err) {
                 logger.error('❌ Error in usage callback:', err)
               }

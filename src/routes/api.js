@@ -21,7 +21,10 @@ const {
 } = require('../utils/warmupInterceptor')
 const { sanitizeUpstreamError } = require('../utils/errorSanitizer')
 const { dumpAnthropicMessagesRequest } = require('../utils/anthropicRequestDump')
-const { createRequestDetailMeta } = require('../utils/requestDetailHelper')
+const {
+  createRequestDetailMeta,
+  extractAnthropicResponseText
+} = require('../utils/requestDetailHelper')
 const {
   handleAnthropicMessagesToGemini,
   handleAnthropicCountTokensToGemini
@@ -508,6 +511,7 @@ async function handleMessagesRequest(req, res) {
                   accountType,
                   createRequestDetailMeta(req, {
                     requestBody: _requestBody,
+                    responseText: usageData.responseText,
                     stream: true,
                     statusCode: res.statusCode
                   })
@@ -645,6 +649,7 @@ async function handleMessagesRequest(req, res) {
                   'claude-console',
                   createRequestDetailMeta(req, {
                     requestBody: _requestBodyConsole,
+                    responseText: usageData.responseText,
                     stream: true,
                     statusCode: res.statusCode
                   })
@@ -873,6 +878,7 @@ async function handleMessagesRequest(req, res) {
                   'ccr',
                   createRequestDetailMeta(req, {
                     requestBody: _requestBodyCcr,
+                    responseText: usageData.responseText,
                     stream: true,
                     statusCode: res.statusCode
                   })
@@ -1306,6 +1312,7 @@ async function handleMessagesRequest(req, res) {
             accountType,
             createRequestDetailMeta(req, {
               requestBody: _requestBodyNonStream,
+              responseText: extractAnthropicResponseText(jsonData),
               stream: false,
               statusCode: response.statusCode
             })

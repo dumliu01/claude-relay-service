@@ -30,6 +30,9 @@ const DEFAULT_CONFIG = {
   requestDetailCaptureEnabled: false, // 是否启用请求明细采集
   requestDetailRetentionHours: 6, // 请求明细保留时间（小时）
   requestDetailBodyPreviewEnabled: false, // 是否保存请求体预览快照
+  requestDetailFullContentEnabled: false, // 是否记录完整 prompt 与模型响应文本（加密存储）
+  requestDetailFullContentRetentionHours: 6, // 完整内容保留时间（小时，0 表示沿用 requestDetailRetentionHours）
+  requestDetailFullContentMaxBytes: 0, // 单条完整内容字节软上限（0 表示不限）
   // 排队健康检查配置
   concurrentRequestQueueHealthCheckEnabled: true, // 是否启用排队健康检查（默认开启）
   concurrentRequestQueueHealthThreshold: 0.8, // 健康检查阈值（P90 >= 超时 × 阈值时拒绝新请求）

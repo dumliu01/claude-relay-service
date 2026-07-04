@@ -52,6 +52,9 @@ router.put('/claude-relay-config', authenticateAdmin, async (req, res) => {
       requestDetailCaptureEnabled,
       requestDetailRetentionHours,
       requestDetailBodyPreviewEnabled,
+      requestDetailFullContentEnabled,
+      requestDetailFullContentRetentionHours,
+      requestDetailFullContentMaxBytes,
       purgeRequestDetailBodySnapshots
     } = req.body
 
@@ -195,6 +198,39 @@ router.put('/claude-relay-config', authenticateAdmin, async (req, res) => {
     }
 
     if (
+      requestDetailFullContentEnabled !== undefined &&
+      typeof requestDetailFullContentEnabled !== 'boolean'
+    ) {
+      return res.status(400).json({ error: 'requestDetailFullContentEnabled must be a boolean' })
+    }
+
+    if (requestDetailFullContentRetentionHours !== undefined) {
+      if (
+        typeof requestDetailFullContentRetentionHours !== 'number' ||
+        !Number.isInteger(requestDetailFullContentRetentionHours) ||
+        requestDetailFullContentRetentionHours < 0 ||
+        requestDetailFullContentRetentionHours > 720
+      ) {
+        return res.status(400).json({
+          error: 'requestDetailFullContentRetentionHours must be an integer between 0 and 720'
+        })
+      }
+    }
+
+    if (requestDetailFullContentMaxBytes !== undefined) {
+      if (
+        typeof requestDetailFullContentMaxBytes !== 'number' ||
+        !Number.isInteger(requestDetailFullContentMaxBytes) ||
+        requestDetailFullContentMaxBytes < 0 ||
+        requestDetailFullContentMaxBytes > 50 * 1024 * 1024
+      ) {
+        return res.status(400).json({
+          error: 'requestDetailFullContentMaxBytes must be an integer between 0 and 52428800'
+        })
+      }
+    }
+
+    if (
       purgeRequestDetailBodySnapshots !== undefined &&
       typeof purgeRequestDetailBodySnapshots !== 'boolean'
     ) {
@@ -243,6 +279,15 @@ router.put('/claude-relay-config', authenticateAdmin, async (req, res) => {
     }
     if (requestDetailBodyPreviewEnabled !== undefined) {
       updateData.requestDetailBodyPreviewEnabled = requestDetailBodyPreviewEnabled
+    }
+    if (requestDetailFullContentEnabled !== undefined) {
+      updateData.requestDetailFullContentEnabled = requestDetailFullContentEnabled
+    }
+    if (requestDetailFullContentRetentionHours !== undefined) {
+      updateData.requestDetailFullContentRetentionHours = requestDetailFullContentRetentionHours
+    }
+    if (requestDetailFullContentMaxBytes !== undefined) {
+      updateData.requestDetailFullContentMaxBytes = requestDetailFullContentMaxBytes
     }
 
     const updatedConfig = await claudeRelayConfigService.updateConfig(

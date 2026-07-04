@@ -571,6 +571,10 @@ function createRequestDetailMeta(req, overrides = {}) {
   const reqStartedAt = toFiniteNumber(req?.requestStartedAt)
   const effectiveStart = requestStartedAt ?? reqStartedAt
   const requestBody = overrides.requestBody !== undefined ? overrides.requestBody : req?.body
+  const responseText =
+    typeof overrides.responseText === 'string' && overrides.responseText.length > 0
+      ? overrides.responseText
+      : null
 
   return {
     requestId: overrides.requestId || req?.requestId || null,
@@ -583,8 +587,30 @@ function createRequestDetailMeta(req, overrides = {}) {
         : Boolean(requestBody && requestBody.stream === true),
     durationMs: durationMs ?? (effectiveStart ? Math.max(0, nowMs - effectiveStart) : null),
     requestStartedAt: effectiveStart ? new Date(effectiveStart).toISOString() : null,
-    requestBody
+    requestBody,
+    responseText
   }
+}
+
+// 从 Anthropic 非流式响应体提取可见响应文本（content 数组中的 text 块）
+function extractAnthropicResponseText(responseBody) {
+  if (!responseBody || typeof responseBody !== 'object') {
+    return null
+  }
+
+  const blocks = Array.isArray(responseBody.content) ? responseBody.content : null
+  if (!blocks) {
+    return null
+  }
+
+  const parts = []
+  for (const block of blocks) {
+    if (block && block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text)
+    }
+  }
+
+  return parts.length > 0 ? parts.join('') : null
 }
 
 function finalizeRequestDetailMeta(requestMeta = null) {
@@ -708,6 +734,7 @@ module.exports = {
   extractRequestReasoningInfo,
   resolveRequestDetailReasoning,
   createRequestDetailMeta,
+  extractAnthropicResponseText,
   finalizeRequestDetailMeta,
   extractOpenAICacheReadTokens,
   isOpenAIRelatedEndpoint,

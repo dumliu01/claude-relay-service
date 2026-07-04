@@ -995,6 +995,8 @@ class ClaudeConsoleRelayService {
 
           let buffer = ''
           let finalUsageReported = false
+          let responseTextBuffer = '' // 累积模型响应文本（供请求明细完整内容记录）
+          const MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024 // 响应文本累积硬上限，防止内存失控
           const collectedUsageData = {
             model: body.model || account?.defaultModel || null
           }
@@ -1077,6 +1079,16 @@ class ClaudeConsoleRelayService {
                         }
                       }
 
+                      // 累积模型可见响应文本（content_block_delta 的 text_delta）
+                      if (
+                        data.type === 'content_block_delta' &&
+                        data.delta &&
+                        typeof data.delta.text === 'string' &&
+                        responseTextBuffer.length < MAX_RESPONSE_TEXT_CHARS
+                      ) {
+                        responseTextBuffer += data.delta.text
+                      }
+
                       if (data.type === 'message_delta' && data.usage) {
                         // 提取所有usage字段，message_delta可能包含完整的usage信息
                         if (data.usage.output_tokens !== undefined) {
@@ -1129,6 +1141,9 @@ class ClaudeConsoleRelayService {
                             '🎯 [Console] Complete usage data collected:',
                             JSON.stringify(collectedUsageData)
                           )
+                          if (responseTextBuffer) {
+                            collectedUsageData.responseText = responseTextBuffer
+                          }
                           if (usageCallback && typeof usageCallback === 'function') {
                             usageCallback({ ...collectedUsageData, accountId })
                           }
@@ -1208,6 +1223,9 @@ class ClaudeConsoleRelayService {
                   logger.info(
                     `📊 [Console] Saving incomplete usage data via fallback: ${JSON.stringify(collectedUsageData)}`
                   )
+                  if (responseTextBuffer) {
+                    collectedUsageData.responseText = responseTextBuffer
+                  }
                   if (usageCallback && typeof usageCallback === 'function') {
                     usageCallback({ ...collectedUsageData, accountId })
                   }

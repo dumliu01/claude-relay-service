@@ -12,6 +12,7 @@ const azureOpenaiAccountService = require('./account/azureOpenaiAccountService')
 const droidAccountService = require('./account/droidAccountService')
 const bedrockAccountService = require('./account/bedrockAccountService')
 const CostCalculator = require('../utils/costCalculator')
+const { createEncryptor } = require('../utils/commonHelper')
 const {
   sanitizeRequestBodySnapshot,
   getRequestDetailCacheMetrics,
@@ -21,6 +22,7 @@ const {
 } = require('../utils/requestDetailHelper')
 
 const REQUEST_DETAIL_ITEM_PREFIX = 'request_detail:item:'
+const REQUEST_DETAIL_CONTENT_PREFIX = 'request_detail:content:'
 const REQUEST_DETAIL_DAY_INDEX_PREFIX = 'request_detail:index:day:'
 const REQUEST_DETAIL_QUERY_SNAPSHOT_PREFIX = 'request_detail:query_snapshot:'
 const DEFAULT_RETENTION_HOURS = 6
@@ -30,6 +32,44 @@ const REQUEST_DETAIL_SCAN_BATCH_SIZE = 200
 const REQUEST_DETAIL_QUERY_SNAPSHOT_TTL_SECONDS = 30
 const MAX_REQUEST_DETAIL_SNAPSHOT_POINTERS = 25000
 const MAX_REQUEST_DETAIL_SNAPSHOT_BYTES = 2 * 1024 * 1024
+
+// 完整对话内容（prompt + 响应文本）使用独立 salt 的加密器，与账户凭据加密域隔离
+const contentEncryptor = createEncryptor('request-content-salt')
+
+// 构建待存储的完整内容载荷，并按字节软上限截断（maxBytes <= 0 表示不限）
+function buildFullContentPayload(requestBody, responseText, maxBytes = 0) {
+  const payload = {
+    requestBody: requestBody === undefined ? null : requestBody,
+    responseText: typeof responseText === 'string' ? responseText : null,
+    truncated: false
+  }
+
+  let serialized = JSON.stringify(payload)
+  let bytes = Buffer.byteLength(serialized)
+
+  if (maxBytes > 0 && bytes > maxBytes) {
+    payload.truncated = true
+
+    // 优先截断响应文本
+    if (typeof payload.responseText === 'string' && payload.responseText.length > 0) {
+      const overflow = bytes - maxBytes
+      const keep = Math.max(0, payload.responseText.length - overflow - 32)
+      payload.responseText = `${payload.responseText.slice(0, keep)}…[truncated]`
+      serialized = JSON.stringify(payload)
+      bytes = Buffer.byteLength(serialized)
+    }
+
+    // 仍超限（如请求体过大）则丢弃请求体明细
+    if (bytes > maxBytes) {
+      payload.requestBody = { truncated: true, note: 'request body omitted due to size limit' }
+      serialized = JSON.stringify(payload)
+      bytes = Buffer.byteLength(serialized)
+    }
+  }
+
+  payload.bytes = bytes
+  return { payload, serialized: JSON.stringify(payload) }
+}
 
 const accountTypeNames = {
   claude: 'Claude官方',
@@ -634,10 +674,24 @@ function finalizeSummary(accumulator) {
 class RequestDetailService {
   async getSettings() {
     const config = await claudeRelayConfigService.getConfig()
+    const retentionHours = clampRetentionHours(config.requestDetailRetentionHours)
+    const rawFullContentRetention = Number.parseInt(
+      config.requestDetailFullContentRetentionHours,
+      10
+    )
+    const fullContentRetentionHours =
+      Number.isFinite(rawFullContentRetention) && rawFullContentRetention > 0
+        ? Math.min(rawFullContentRetention, MAX_RETENTION_HOURS)
+        : retentionHours
+    const rawMaxBytes = Number.parseInt(config.requestDetailFullContentMaxBytes, 10)
+    const fullContentMaxBytes = Number.isFinite(rawMaxBytes) && rawMaxBytes > 0 ? rawMaxBytes : 0
     return {
       captureEnabled: config.requestDetailCaptureEnabled === true,
-      retentionHours: clampRetentionHours(config.requestDetailRetentionHours),
-      bodyPreviewEnabled: config.requestDetailBodyPreviewEnabled === true
+      retentionHours,
+      bodyPreviewEnabled: config.requestDetailBodyPreviewEnabled === true,
+      fullContentEnabled: config.requestDetailFullContentEnabled === true,
+      fullContentRetentionHours,
+      fullContentMaxBytes
     }
   }
 
@@ -768,12 +822,33 @@ class RequestDetailService {
       const ttlSeconds = Math.max(3600, settings.retentionHours * 3600)
       const indexTtlSeconds = ttlSeconds + 86400
 
-      await client
+      const multi = client
         .multi()
         .set(itemKey, JSON.stringify(normalized), 'EX', ttlSeconds)
         .zadd(dayKey, timestampMs, requestId)
         .expire(dayKey, indexTtlSeconds)
-        .exec()
+
+      // 完整对话内容（prompt + 响应文本）存独立加密键，避免拖累列表查询
+      if (settings.fullContentEnabled) {
+        const hasRequestBody = detail.requestBody !== undefined && detail.requestBody !== null
+        const hasResponseText =
+          typeof detail.responseText === 'string' && detail.responseText.length > 0
+        if (hasRequestBody || hasResponseText) {
+          const { serialized } = buildFullContentPayload(
+            detail.requestBody,
+            detail.responseText,
+            settings.fullContentMaxBytes
+          )
+          const encrypted = contentEncryptor.encrypt(serialized)
+          if (encrypted) {
+            const contentKey = `${REQUEST_DETAIL_CONTENT_PREFIX}${requestId}`
+            const contentTtl = Math.max(3600, settings.fullContentRetentionHours * 3600)
+            multi.set(contentKey, encrypted, 'EX', contentTtl)
+          }
+        }
+      }
+
+      await multi.exec()
 
       return { captured: true, requestId }
     } catch (error) {
@@ -1564,27 +1639,43 @@ class RequestDetailService {
     })
   }
 
+  // 读取并解密完整对话内容；不存在/过期/解密失败时返回 null
+  async _readFullContent(requestId, client) {
+    try {
+      const raw = await client.get(`${REQUEST_DETAIL_CONTENT_PREFIX}${requestId}`)
+      if (!raw) {
+        return null
+      }
+      const decrypted = contentEncryptor.decrypt(raw)
+      const parsed = safeJsonParse(decrypted, 'request detail full content')
+      return parsed || null
+    } catch (error) {
+      logger.warn(`⚠️ Failed to read request detail full content: ${error.message}`)
+      return null
+    }
+  }
+
   async getRequestDetail(requestId) {
     const settings = await this.getSettings()
+    const emptyResult = (extra = {}) => ({
+      captureEnabled: settings.captureEnabled,
+      retentionHours: settings.retentionHours,
+      bodyPreviewEnabled: settings.bodyPreviewEnabled,
+      fullContentEnabled: settings.fullContentEnabled,
+      record: null,
+      fullContent: null,
+      ...extra
+    })
+
     const client = redis.getClient()
     if (!client) {
-      return {
-        captureEnabled: settings.captureEnabled,
-        retentionHours: settings.retentionHours,
-        bodyPreviewEnabled: settings.bodyPreviewEnabled,
-        record: null
-      }
+      return emptyResult()
     }
 
     const raw = await client.get(`${REQUEST_DETAIL_ITEM_PREFIX}${requestId}`)
     const parsed = safeJsonParse(raw)
     if (!parsed) {
-      return {
-        captureEnabled: settings.captureEnabled,
-        retentionHours: settings.retentionHours,
-        bodyPreviewEnabled: settings.bodyPreviewEnabled,
-        record: null
-      }
+      return emptyResult()
     }
 
     const now = new Date()
@@ -1593,32 +1684,25 @@ class RequestDetailService {
     if (recordMs === null) {
       recordMs = await this._findRequestTimestampInRange(requestId, retentionStart, now, client)
       if (recordMs === null) {
-        return {
-          captureEnabled: settings.captureEnabled,
-          retentionHours: settings.retentionHours,
-          bodyPreviewEnabled: settings.bodyPreviewEnabled,
-          record: null
-        }
+        return emptyResult()
       }
 
       parsed.timestamp = new Date(recordMs).toISOString()
     }
 
     if (recordMs < retentionStart.getTime()) {
-      return {
-        captureEnabled: settings.captureEnabled,
-        retentionHours: settings.retentionHours,
-        bodyPreviewEnabled: settings.bodyPreviewEnabled,
-        record: null
-      }
+      return emptyResult()
     }
 
     const [enrichedRecord] = await this._enrichRecords([parsed])
+    const fullContent = await this._readFullContent(requestId, client)
     return {
       captureEnabled: settings.captureEnabled,
       retentionHours: settings.retentionHours,
       bodyPreviewEnabled: settings.bodyPreviewEnabled,
-      record: enrichedRecord || null
+      fullContentEnabled: settings.fullContentEnabled,
+      record: enrichedRecord || null,
+      fullContent
     }
   }
 }

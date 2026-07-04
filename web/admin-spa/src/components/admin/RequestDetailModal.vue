@@ -205,6 +205,69 @@
             未保存请求体快照
           </div>
         </div>
+
+        <div
+          class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900"
+        >
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <h4 class="section-title mb-0">完整提示词与模型回复</h4>
+            <el-tag v-if="fullContent?.truncated" size="small" type="warning"> 已截断 </el-tag>
+          </div>
+
+          <template v-if="hasFullContent">
+            <div class="mb-3">
+              <div class="mb-1 flex items-center justify-between gap-3">
+                <span class="text-sm font-medium text-gray-600 dark:text-gray-300">
+                  完整请求（Prompt）
+                </span>
+                <el-button v-if="formattedFullRequest" size="small" @click="copyFullRequest">
+                  复制
+                </el-button>
+              </div>
+              <div v-if="formattedFullRequest" class="snapshot-panel">
+                <pre>{{ formattedFullRequest }}</pre>
+              </div>
+              <div
+                v-else
+                class="rounded-lg border border-dashed border-gray-300 px-4 py-4 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400"
+              >
+                无完整请求内容
+              </div>
+            </div>
+
+            <div>
+              <div class="mb-1 flex items-center justify-between gap-3">
+                <span class="text-sm font-medium text-gray-600 dark:text-gray-300">
+                  模型回复（Response）
+                </span>
+                <el-button v-if="fullResponseText" size="small" @click="copyFullResponse">
+                  复制
+                </el-button>
+              </div>
+              <div v-if="fullResponseText" class="snapshot-panel">
+                <pre>{{ fullResponseText }}</pre>
+              </div>
+              <div
+                v-else
+                class="rounded-lg border border-dashed border-gray-300 px-4 py-4 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400"
+              >
+                无模型回复文本
+              </div>
+            </div>
+          </template>
+          <div
+            v-else-if="!fullContentEnabled"
+            class="rounded-lg border border-dashed border-amber-300 bg-amber-50/70 px-4 py-6 text-sm text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-300"
+          >
+            完整内容记录已关闭，未保存提示词与模型回复。可在「Claude 转发配置」中开启。
+          </div>
+          <div
+            v-else
+            class="rounded-lg border border-dashed border-gray-300 px-4 py-6 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400"
+          >
+            未记录完整内容（可能已过期或该请求未捕获）
+          </div>
+        </div>
       </template>
     </div>
   </el-dialog>
@@ -232,6 +295,8 @@ const emit = defineEmits(['close'])
 const loading = ref(false)
 const detail = ref(null)
 const bodyPreviewEnabled = ref(false)
+const fullContent = ref(null)
+const fullContentEnabled = ref(false)
 const isMobileViewport = ref(false)
 
 const costBreakdown = computed(() => {
@@ -371,6 +436,25 @@ const formattedSnapshot = computed(() => {
 
 const cacheHitRateLabel = computed(() => '读 / (输入 + 读 + 建)')
 
+const fullResponseText = computed(() => fullContent.value?.responseText || '')
+
+const formattedFullRequest = computed(() => {
+  const body = fullContent.value?.requestBody
+  if (body === null || body === undefined) {
+    return ''
+  }
+  if (typeof body === 'string') {
+    return tryFormatJsonString(body) || body
+  }
+  try {
+    return JSON.stringify(body, null, 2)
+  } catch (error) {
+    return String(body)
+  }
+})
+
+const hasFullContent = computed(() => Boolean(formattedFullRequest.value || fullResponseText.value))
+
 const emitClose = () => emit('close')
 
 const fetchDetail = async () => {
@@ -390,11 +474,15 @@ const fetchDetail = async () => {
       return
     }
     bodyPreviewEnabled.value = response.data?.bodyPreviewEnabled === true
+    fullContentEnabled.value = response.data?.fullContentEnabled === true
+    fullContent.value = response.data?.fullContent || null
     detail.value = response.data?.record || null
   } catch (error) {
     if (targetRequestId !== props.requestId || !props.show) return
     detail.value = null
     bodyPreviewEnabled.value = false
+    fullContentEnabled.value = false
+    fullContent.value = null
     showToast(`加载请求详情失败：${error.message || '未知错误'}`, 'error')
   } finally {
     if (targetRequestId === props.requestId) {
@@ -416,6 +504,22 @@ const copySnapshot = async () => {
     showToast('复制失败，请手动复制', 'error')
   }
 }
+
+const copyText = async (text, successLabel) => {
+  if (!text) {
+    showToast('没有可复制的内容', 'info')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+    showToast(successLabel, 'success')
+  } catch (error) {
+    showToast('复制失败，请手动复制', 'error')
+  }
+}
+
+const copyFullRequest = () => copyText(formattedFullRequest.value, '已复制完整请求')
+const copyFullResponse = () => copyText(fullResponseText.value, '已复制模型回复')
 
 const formatDate = (value) => (value ? dayjs(value).format('YYYY-MM-DD HH:mm:ss') : '-')
 const formatDuration = (value) => `${Number(value || 0)}ms`
@@ -459,6 +563,8 @@ watch(
     if (!visible) {
       detail.value = null
       bodyPreviewEnabled.value = false
+      fullContentEnabled.value = false
+      fullContent.value = null
     }
   }
 )

@@ -31,6 +31,14 @@ jest.mock('../src/utils/costCalculator', () => ({
   calculateCost: jest.fn()
 }))
 
+// 用可逆的假加密器替代真实 AES，避免依赖 config/config.js 且让回环可断言
+jest.mock('../src/utils/commonHelper', () => ({
+  createEncryptor: () => ({
+    encrypt: (text) => (text ? `enc:${text}` : ''),
+    decrypt: (text) => (typeof text === 'string' && text.startsWith('enc:') ? text.slice(4) : text)
+  })
+}))
+
 const redis = require('../src/models/redis')
 const claudeRelayConfigService = require('../src/services/claudeRelayConfigService')
 const claudeAccountService = require('../src/services/account/claudeAccountService')
@@ -1850,5 +1858,148 @@ describe('requestDetailService', () => {
       'KEEPTTL'
     )
     expect(exec).toHaveBeenCalled()
+  })
+
+  test('captureRequestDetail stores encrypted full content when fullContent enabled', async () => {
+    const exec = jest.fn().mockResolvedValue([])
+    const multi = {
+      set: jest.fn().mockReturnThis(),
+      zadd: jest.fn().mockReturnThis(),
+      expire: jest.fn().mockReturnThis(),
+      exec
+    }
+
+    claudeRelayConfigService.getConfig.mockResolvedValue({
+      requestDetailCaptureEnabled: true,
+      requestDetailRetentionHours: 6,
+      requestDetailBodyPreviewEnabled: false,
+      requestDetailFullContentEnabled: true,
+      requestDetailFullContentRetentionHours: 12,
+      requestDetailFullContentMaxBytes: 0
+    })
+    redis.getClient.mockReturnValue({ multi: jest.fn(() => multi) })
+
+    const result = await requestDetailService.captureRequestDetail({
+      requestId: 'req_full_1',
+      timestamp: '2026-04-07T12:00:00.000Z',
+      endpoint: '/v1/messages',
+      method: 'POST',
+      statusCode: 200,
+      apiKeyId: 'key_1',
+      accountId: 'acct_1',
+      accountType: 'claude',
+      model: 'claude-opus-4-8',
+      inputTokens: 10,
+      outputTokens: 4,
+      requestBody: { model: 'claude-opus-4-8', messages: [{ role: 'user', content: 'hi' }] },
+      responseText: 'hello there'
+    })
+
+    expect(result).toEqual({ captured: true, requestId: 'req_full_1' })
+
+    const contentCall = multi.set.mock.calls.find(
+      (call) => call[0] === 'request_detail:content:req_full_1'
+    )
+    expect(contentCall).toBeDefined()
+    // 加密串以假加密器前缀开头，TTL 取 fullContentRetentionHours(12h)
+    expect(contentCall[1].startsWith('enc:')).toBe(true)
+    expect(contentCall[2]).toBe('EX')
+    expect(contentCall[3]).toBe(12 * 3600)
+
+    const storedPayload = JSON.parse(contentCall[1].slice(4))
+    expect(storedPayload.responseText).toBe('hello there')
+    expect(storedPayload.requestBody.messages[0].content).toBe('hi')
+    expect(storedPayload.truncated).toBe(false)
+  })
+
+  test('captureRequestDetail skips full content key when feature disabled', async () => {
+    const exec = jest.fn().mockResolvedValue([])
+    const multi = {
+      set: jest.fn().mockReturnThis(),
+      zadd: jest.fn().mockReturnThis(),
+      expire: jest.fn().mockReturnThis(),
+      exec
+    }
+
+    claudeRelayConfigService.getConfig.mockResolvedValue({
+      requestDetailCaptureEnabled: true,
+      requestDetailRetentionHours: 6,
+      requestDetailBodyPreviewEnabled: false,
+      requestDetailFullContentEnabled: false
+    })
+    redis.getClient.mockReturnValue({ multi: jest.fn(() => multi) })
+
+    await requestDetailService.captureRequestDetail({
+      requestId: 'req_full_2',
+      timestamp: '2026-04-07T12:00:00.000Z',
+      accountType: 'claude',
+      model: 'claude-opus-4-8',
+      requestBody: { messages: [] },
+      responseText: 'should not be stored'
+    })
+
+    const contentCall = multi.set.mock.calls.find((call) =>
+      String(call[0]).startsWith('request_detail:content:')
+    )
+    expect(contentCall).toBeUndefined()
+  })
+
+  test('getRequestDetail decrypts and returns full content', async () => {
+    claudeRelayConfigService.getConfig.mockResolvedValue({
+      requestDetailCaptureEnabled: true,
+      requestDetailRetentionHours: 6,
+      requestDetailBodyPreviewEnabled: false,
+      requestDetailFullContentEnabled: true
+    })
+
+    redis.getApiKey.mockResolvedValue({ name: 'Primary Key' })
+    claudeAccountService.getAccount.mockResolvedValue({ name: 'Claude Main' })
+
+    const fullPayload = JSON.stringify({
+      requestBody: { messages: [{ role: 'user', content: 'hi' }] },
+      responseText: 'decrypted reply',
+      truncated: false,
+      bytes: 42
+    })
+
+    const itemRecord = JSON.stringify({
+      requestId: 'req_get_1',
+      timestamp: '2026-04-07T12:00:00.000Z',
+      endpoint: '/v1/messages',
+      method: 'POST',
+      apiKeyId: 'key_1',
+      accountId: 'acct_1',
+      accountType: 'claude',
+      model: 'claude-opus-4-8',
+      inputTokens: 1,
+      outputTokens: 1,
+      totalTokens: 2,
+      cost: 0.001,
+      durationMs: 100
+    })
+
+    const client = {
+      get: jest.fn((key) => {
+        if (key === 'request_detail:item:req_get_1') {
+          return Promise.resolve(itemRecord)
+        }
+        if (key === 'request_detail:content:req_get_1') {
+          return Promise.resolve(`enc:${fullPayload}`)
+        }
+        return Promise.resolve(null)
+      })
+    }
+    redis.getClient.mockReturnValue(client)
+
+    const result = await requestDetailService.getRequestDetail('req_get_1')
+
+    expect(result.fullContentEnabled).toBe(true)
+    expect(result.record.requestId).toBe('req_get_1')
+    expect(result.fullContent).toEqual({
+      requestBody: { messages: [{ role: 'user', content: 'hi' }] },
+      responseText: 'decrypted reply',
+      truncated: false,
+      bytes: 42
+    })
   })
 })

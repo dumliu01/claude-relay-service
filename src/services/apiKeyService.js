@@ -2146,6 +2146,7 @@ class ApiKeyService {
       stream: requestMeta?.stream === true || usageRecord.stream === true,
       durationMs: requestMeta?.durationMs ?? usageRecord.durationMs ?? null,
       requestBody: requestMeta?.requestBody,
+      responseText: requestMeta?.responseText ?? null,
       apiKeyId: keyId,
       accountId: usageRecord.accountId || null,
       accountType: usageRecord.accountType || null,

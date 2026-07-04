@@ -2609,6 +2609,8 @@ class ClaudeRelayService {
         const allUsageData = [] // 收集所有的usage事件
         let currentUsageData = {} // 当前正在收集的usage数据
         let rateLimitDetected = false // 限流检测标志
+        let responseTextBuffer = '' // 累积模型响应文本（供请求明细完整内容记录）
+        const MAX_RESPONSE_TEXT_CHARS = 8 * 1024 * 1024 // 响应文本累积硬上限，防止内存失控
 
         // 监听数据块，解析SSE并寻找usage信息
         // 🧹 内存优化：在闭包创建前提取需要的值，避免闭包捕获 body 和 requestOptions
@@ -2750,6 +2752,16 @@ class ClaudeRelayService {
                     }
                   }
 
+                  // 累积模型可见响应文本（content_block_delta 的 text_delta）
+                  if (
+                    data.type === 'content_block_delta' &&
+                    data.delta &&
+                    typeof data.delta.text === 'string' &&
+                    responseTextBuffer.length < MAX_RESPONSE_TEXT_CHARS
+                  ) {
+                    responseTextBuffer += data.delta.text
+                  }
+
                   // 检查是否有限流错误
                   if (
                     data.type === 'error' &&
@@ -2875,6 +2887,11 @@ class ClaudeRelayService {
                 '📊 Detailed cache creation breakdown:',
                 JSON.stringify(finalUsage.cache_creation)
               )
+            }
+
+            // 附加累积的模型响应文本（供请求明细完整内容记录）
+            if (responseTextBuffer) {
+              finalUsage.responseText = responseTextBuffer
             }
 
             // 调用一次usageCallback记录合并后的数据
